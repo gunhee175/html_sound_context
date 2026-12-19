@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<script>
+if (location.hostname === 'gunhee175.github.io' && location.pathname === '/html_sound_context/') {
+  location.replace('yamnet.html' + location.search + location.hash)
+}
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>소리결 · 주변 소리 분석</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f1;color:#193b34;font:16px/1.6 system-ui,sans-serif;word-break:keep-all}main{width:min(92%,640px);margin:5vh auto}header,section,article{display:flex;align-items:center;justify-content:space-between}header{margin:0 4px 20px;font-size:21px}small,footer{font-size:13px;color:#587069}section{background:#103e37;color:white;border-radius:28px;padding:30px 20px;flex-direction:column;text-align:center}h1{font-size:32px;margin:10px 0 0;letter-spacing:-1px}p{margin:4px 0;color:#c4ded6;font-size:14px}canvas{width:100%;height:105px;margin:12px 0}button{font:inherit;font-weight:700;background:#bcf58c;color:#123c31;border:none;border-radius:50px;padding:13px 36px;cursor:pointer}button:disabled{opacity:.65}aside{background:white;border-radius:24px;padding:20px 24px;margin:16px 0}article{padding:13px 0;gap:16px}article+article{border-top:1px solid #edf1ee}article span{font-size:14px;color:#587069}article.active{color:#097854;background:#effce6;border-radius:10px;padding-inline:8px}footer{padding:0 8px}#state{font-size:13px;color:#bcf58c}
+</style>
+<main>
+<header><strong>소리결</strong><small>기기 내 분석 · 녹음 저장 없음</small></header>
+<section>
+<div id="state">● 대기 중</div>
+<h1 aria-live="polite">지금 어디에 있나요?</h1>
+<p id="hint">마이크를 켜면 약 3초 뒤 첫 추정 결과가 나와요.</p>
+<canvas width="1000" height="210" aria-hidden="true"></canvas>
+<button>마이크 켜기</button>
+</section>
+<aside>
+<strong>소리로 추정하는 상황</strong>
+<article><b>수업</b><span>설명하듯 길게 이어지는 말소리</span></article>
+<article><b>교통수단</b><span>꾸준히 울리는 낮은 소음</span></article>
+<article><b>대화</b><span>짧은 말소리와 쉼의 반복</span></article>
+<article><b>조용함</b><span>공부나 독서가 가능한 환경</span></article>
+</aside>
+<footer>3초 구간마다 음량과 주파수, 말소리 패턴으로 추정해요. 화자나 실제 활동은 확인할 수 없어요. 영상 소리나 선풍기 소음도 수업이나 이동으로 감지될 수 있어요. 화면을 벗어나면 분석이 멈춰요.</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), button=$('button'), rows=[...document.querySelectorAll('article')]
+const pen=$('canvas').getContext('2d')
+let ctx,stream,timer,historyFrames=[],bars=[],session=0
+function draw(level){
+ bars.unshift(level);bars.length=Math.min(32,bars.length)
+ pen.clearRect(0,0,1000,210)
+ for(let i=0;i<63;i++){
+ const d=Math.abs(i-31),h=6+(bars[d]||0)*186*(1-d/38)
+ pen.fillStyle=d<10?'#bcf58c':'#69baaa'
+ pen.beginPath();pen.roundRect(i*16,105-h/2,8,h,4);pen.fill()
+ }
+}
+function show(i,title,hint){
+ rows.forEach((row,j)=>row.classList.toggle('active',i===j))
+ $('h1').textContent=title;$('#hint').textContent=hint
+}
+function classify(frames){
+ const n=frames.length
+ const ratio=key=>frames.filter(f=>f[key]).length/n
+ if(ratio('quiet')>.89)return 3
+ if(ratio('rumble')>.68&&ratio('voice')<.32)return 1
+ let runs=[],start=-1,last=-1
+ for(let i=0;i<n;i++){
+ if(frames[i].voice){
+ if(start<0)start=i
+ last=i
+ }
+ if(start>=0&&(i-last>=4||i===n-1)){
+ if(last-start>=2)runs.push(last-start+1)
+ start=-1
+ }
+ }
+ if(ratio('voice')<.16)return -1
+ if(runs.length>=2&&Math.max(...runs)<21)return 2
+ if(Math.max(...runs)>=21&&ratio('voice')>.45)return 0
+ return -1
+}
+function measure(data,spectrum,rate){
+ let sum=0,low=0,mid=0,high=0
+ for(const x of data)sum+=x*x
+ const db=10*Math.log10(sum/data.length+1e-12)
+ for(let i=1;i<spectrum.length;i++){
+ const hz=i*rate/data.length,p=10**(spectrum[i]/10)
+ if(hz<180)low+=p
+ else if(hz<3800)mid+=p
+ else high+=p
+ }
+ let peak=0
+ if(db>-54&&mid>high*2&&mid>low*.32){
+ for(let lag=Math.floor(rate/360);lag<=Math.min(rate/85,data.length/2);lag+=2){
+ let cross=0,a=0,b=0
+ for(let k=0;k<data.length-lag;k+=3){
+ const x=data[k],y=data[k+lag];cross+=x*y;a+=x*x;b+=y*y
+ }
+ peak=Math.max(peak,cross/Math.sqrt(a*b+1e-20))
+ }
+ }
+ return {db,quiet:db<-54,voice:peak>.34,rumble:db>-51&&low>1.6*(mid+high)}
+}
+function stop(message='다시 켜면 새로 분석해요.'){
+ session++;clearInterval(timer)
+ stream?.getTracks().forEach(t=>t.stop());stream=null
+ ctx?.close();ctx=null;historyFrames=[];bars=[];draw(0)
+ button.disabled=false;button.textContent='마이크 켜기';$('#state').textContent='● 대기 중'
+ show(-1,'분석 중지',message)
+}
+button.onclick=async()=>{
+ if(ctx)return stop()
+ if(!navigator.mediaDevices?.getUserMedia)return stop('마이크를 지원하는 브라우저에서 HTTPS 또는 localhost로 열어 주세요.')
+ const id=++session
+ button.disabled=true;$('#state').textContent='마이크 권한 요청 중'
+ try{
+ ctx=new AudioContext();await ctx.resume()
+ if(session!==id)return
+ const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})
+ if(id!==session){mic.getTracks().forEach(t=>t.stop());return}
+ stream=mic
+ const track=mic.getAudioTracks()[0]
+ track.onended=()=>{if(session===id)stop('마이크 연결이 끊겼어요.')}
+ const analyser=ctx.createAnalyser();analyser.fftSize=2048;analyser.smoothingTimeConstant=0
+ ctx.createMediaStreamSource(mic).connect(analyser)
+ const data=new Float32Array(2048),freq=new Float32Array(1024)
+ button.disabled=false;button.textContent='분석 중지'
+ show(-1,'소리를 듣고 있어요','말소리와 주변 소음의 패턴을 살펴보고 있어요.')
+ let count=0
+ timer=setInterval(()=>{
+ analyser.getFloatTimeDomainData(data);analyser.getFloatFrequencyData(freq)
+ const f=measure(data,freq,ctx.sampleRate)
+ draw(Math.min(1,Math.max(0,(f.db+75)/55)))
+ if(track.muted||ctx.state!=='running'||f.db<=-119){
+ count=0;historyFrames=[];$('#state').textContent='입력 대기';show(-1,'입력 신호 없음','마이크 음소거와 입력 장치를 확인해 주세요.');return
+ }
+ historyFrames.push(f)
+ count++
+ $('#state').textContent='● 분석 중 · '+Math.round(f.db)+' dBFS'
+ if(count<30){
+ $('h1').textContent='첫 결과까지 '+Math.ceil((30-count)/10)+'초'
+ }else if(historyFrames.length===30){
+ const i=classify(historyFrames)
+ historyFrames=[]
+ show(i,['수업 듣는 중일 수 있어요','이동 중일 수 있어요','대화 중일 수 있어요','조용해요'][i]||'판단이 어려워요',
+ ['말소리가 길게 이어져요.','낮은 소음이 꾸준히 들려요.','말소리가 짧게 이어지고 끊겨요.','공부 중일 수 있어요.'][i]||'뚜렷한 패턴이 없어 조금 더 들어볼게요.')
+ }
+ },100)
+ }catch(e){if(id===session)stop(e.name==='NotAllowedError'?'브라우저에서 마이크 권한을 허용한 뒤 다시 켜 주세요.':'마이크 연결과 브라우저의 오디오 지원을 확인해 주세요.')}
+}
+document.onvisibilitychange=()=>{if(document.hidden&&ctx)stop()}
+window.onpagehide=()=>{if(ctx)stop()}
+draw(0)
+</script>
+</html>
